@@ -97,6 +97,20 @@ namespace RockSnifferLib.Cache
             return details;
         }
 
+        public SongDetails GetByArrangementID(string arrangementID)
+        {
+            foreach (string file in Directory.EnumerateFiles(cachedir, "*.json", SearchOption.AllDirectories))
+            {
+                var details = JsonConvert.DeserializeObject<SongDetails>(File.ReadAllText(file));
+                if (details?.arrangements == null || !details.arrangements.Exists(arrangement =>
+                    string.Equals(arrangement.arrangementID, arrangementID, System.StringComparison.OrdinalIgnoreCase)))
+                    continue;
+
+                return Get(details.songID);
+            }
+            return null;
+        }
+
         private string Search(string songID)
         {
             foreach (string folder in Directory.EnumerateDirectories(cachedir))
@@ -128,8 +142,9 @@ namespace RockSnifferLib.Cache
                 //Write details object as json
                 File.WriteAllText(cachedfile + ".json", JsonConvert.SerializeObject(details));
 
-                //Write album art as jpeg
-                details.albumArt.Save(cachedfile + ".jpeg", ImageFormat.Jpeg);
+                //Prevent concurrent GDI+ access to the shared album art.
+                lock (details.albumArt)
+                    details.albumArt.Save(cachedfile + ".jpeg", ImageFormat.Jpeg);
 
             }
 

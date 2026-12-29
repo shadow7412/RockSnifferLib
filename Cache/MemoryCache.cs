@@ -38,6 +38,13 @@ namespace RockSnifferLib.Cache
             return Cache[filepath][songID];
         }
 
+        public SongDetails GetByArrangementID(string arrangementID)
+        {
+            return Cache.Values.SelectMany(songs => songs.Values)
+                .FirstOrDefault(song => song.arrangements != null && song.arrangements.Any(arrangement =>
+                    string.Equals(arrangement.arrangementID, arrangementID, System.StringComparison.OrdinalIgnoreCase)));
+        }
+
         public SongDetails Get(string SongID)
         {
             try

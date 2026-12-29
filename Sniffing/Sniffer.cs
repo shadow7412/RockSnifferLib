@@ -235,6 +235,26 @@ namespace RockSnifferLib.Sniffing
                     continue;
                 }
 
+                // The preview song ID is absent when attaching during play. A
+                // validated arrangement GUID can identify its unique cached song.
+                if (string.IsNullOrEmpty(newReadout.songID) && !string.IsNullOrEmpty(newReadout.arrangementID) &&
+                    (IsPotentiallyPlayingGameStage(newReadout.gameStage) || newReadout.playheadLocated))
+                {
+                    if (currentCDLCDetails != null && currentCDLCDetails.IsValid() &&
+                        currentCDLCDetails.arrangements != null &&
+                        currentCDLCDetails.arrangements.Any(a => string.Equals(a.arrangementID,
+                            newReadout.arrangementID, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        newReadout.songID = currentCDLCDetails.songID;
+                    }
+                    else if (newReadout.playheadLocated)
+                    {
+                        var match = _cache.GetByArrangementID(newReadout.arrangementID);
+                        if (match != null && match.IsValid())
+                            newReadout.songID = match.songID;
+                    }
+                }
+
                 if (newReadout.songID != currentMemoryReadout.songID || (currentCDLCDetails == null || !currentCDLCDetails.IsValid()))
                 {
                     // End the previous song's run before switching songs. In Nonstop Play

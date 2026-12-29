@@ -26,6 +26,11 @@ namespace RockSnifferLib.Cache
             return null;
         }
 
+        public SongDetails GetByArrangementID(string arrangementID)
+        {
+            return null;
+        }
+
         public SongDetails Get(string SongID)
         {
             return null;

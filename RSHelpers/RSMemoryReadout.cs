@@ -10,6 +10,8 @@ namespace RockSnifferLib.RSHelpers
     public class RSMemoryReadout
     {
         public float songTimer = 0;
+        public bool playheadLocated;
+        public bool? clockPaused;
 
         public string songID = "";
         public string arrangementID = "";
@@ -51,6 +53,8 @@ namespace RockSnifferLib.RSHelpers
         internal void CopyTo(ref RSMemoryReadout copy)
         {
             copy.songTimer = songTimer;
+            copy.playheadLocated = playheadLocated;
+            copy.clockPaused = clockPaused;
 
             copy.songID = songID;
             copy.arrangementID = arrangementID;
