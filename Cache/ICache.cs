@@ -27,6 +27,11 @@ namespace RockSnifferLib.Cache
         SongDetails Get(string SongID);
 
         /// <summary>
+        /// Find a unique song by arrangement GUID, or null when unavailable or ambiguous.
+        /// </summary>
+        SongDetails GetByArrangementID(string arrangementID);
+
+        /// <summary>
         /// Adds songdetails of a file to the cache
         /// </summary>
         /// <param name="filepath"></param>

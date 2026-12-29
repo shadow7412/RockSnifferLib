@@ -114,6 +114,12 @@ namespace RockSnifferLib.RSHelpers
                     FollowPointers(MemoryOffsets.GetArrangementHashPointer(edition)));
             }
 
+            if (usePlayArrIDChain && !IsValidArrangementHash(resolved_arrangement_id))
+            {
+                resolved_arrangement_id = MemoryHelper.ReadStringFromMemory(
+                    rsProcessHandle, FollowPointers(MemoryOffsets.GetArrangementHashPointer(edition)));
+            }
+
             if (IsValidArrangementHash(resolved_arrangement_id))
             {
                 readout.arrangementID = resolved_arrangement_id;
@@ -165,6 +171,7 @@ namespace RockSnifferLib.RSHelpers
                 ReadScoreAttackNoteData(FollowPointers(MemoryOffsets.GetScoreAttackNoteDataPointer(edition)));
             }
 
+            ReadRemasteredClock();
             //Copy over everything when a song is running
             if (readout.songTimer > 0)
             {
@@ -181,6 +188,8 @@ namespace RockSnifferLib.RSHelpers
             prevReadout.pauseMenuMode = readout.pauseMenuMode;
             prevReadout.mode = readout.mode;
             prevReadout.arrangementID = readout.arrangementID;
+            prevReadout.playheadLocated = readout.playheadLocated;
+            prevReadout.clockPaused = readout.clockPaused;
 
             return prevReadout;
         }
@@ -188,7 +197,8 @@ namespace RockSnifferLib.RSHelpers
         // Filters out garbage reads while a song loads
         private static bool IsValidArrangementHash(string s)
         {
-            if (string.IsNullOrEmpty(s) || s.Length != 32)
+            if (string.IsNullOrEmpty(s) || s.Length != 32 ||
+                s == "00000000000000000000000000000000")
             {
                 return false;
             }
@@ -307,6 +317,139 @@ namespace RockSnifferLib.RSHelpers
 
             //Return the final address
             return finalAddress;
+        }
+
+        private const int ClockRecordLength = 192;
+        private static readonly byte[] ClockSignature = [0, 0, 0xc0, 0x3f, 1];
+        private IntPtr clockAddress;
+        private string clockSongID;
+        private readonly byte[] clockRecord = new byte[ClockRecordLength];
+        private byte[] clockRegion = [];
+
+        private void ReadRemasteredClock()
+        {
+            readout.playheadLocated = false;
+            readout.clockPaused = null;
+            if (edition != RSEdition.Remastered || readout.gameStage is not
+                ("las_game" or "las_pause" or "nonstopplaygame" or "nonstopplaypause" or
+                 "nsp_game" or "nsp_pause" or "sa_game" or "sa_pause") &&
+                !(readout.gameStage == "panel_bib" && clockSongID != null))
+            {
+                clockAddress = IntPtr.Zero;
+                clockSongID = null;
+                return;
+            }
+
+            if (clockSongID != readout.songID)
+            {
+                clockAddress = IntPtr.Zero;
+                clockSongID = readout.songID;
+            }
+
+            if (clockAddress != IntPtr.Zero && ReadClock(clockAddress, out float seconds, out bool paused))
+            {
+                ApplyClock(seconds, paused);
+                return;
+            }
+
+            clockAddress = LocateClockInTimerRegion();
+            if (clockAddress != IntPtr.Zero && ReadClock(clockAddress, out seconds, out paused))
+                ApplyClock(seconds, paused);
+        }
+
+        private void ApplyClock(float seconds, bool paused)
+        {
+            readout.songTimer = seconds;
+            readout.playheadLocated = true;
+            readout.clockPaused = paused;
+        }
+
+        private bool ReadClock(IntPtr address, out float seconds, out bool paused)
+        {
+            seconds = 0;
+            paused = false;
+            return Win32API.ReadProcessMemoryChecked(rsProcessHandle, address, clockRecord,
+                       (UIntPtr)clockRecord.Length, out UIntPtr count) &&
+                   count.ToUInt64() == (ulong)clockRecord.Length &&
+                   DecodeClock(clockRecord, out seconds, out paused);
+        }
+
+        private static bool DecodeClock(ReadOnlySpan<byte> record, out float seconds, out bool paused)
+        {
+            seconds = 0;
+            paused = false;
+            if (record.Length < ClockRecordLength || !record.Slice(24, 5).SequenceEqual(ClockSignature) ||
+                record[31] != 0 || record[32] != 0)
+                return false;
+
+            if (record[29] == 0 && record[30] == 1)
+                paused = true;
+            else if (record[29] != 1 || record[30] != 0)
+                return false;
+
+            float value = BitConverter.ToSingle(record);
+            uint milliseconds = BitConverter.ToUInt32(record.Slice(4));
+            if (!float.IsFinite(value) || value < 0 || Math.Abs(value - milliseconds / 1000.0) > 0.002)
+                return false;
+
+            if (BitConverter.ToSingle(record.Slice(100)) != value ||
+                BitConverter.ToSingle(record.Slice(184)) != value ||
+                BitConverter.ToSingle(record.Slice(188)) != value ||
+                BitConverter.ToSingle(record.Slice(104)) != -1f ||
+                BitConverter.ToSingle(record.Slice(108)) != -1f ||
+                BitConverter.ToSingle(record.Slice(112)) != -1f)
+                return false;
+
+            seconds = value;
+            return true;
+        }
+
+        private IntPtr LocateClockInTimerRegion()
+        {
+            // The clock records observed in Remastered lie in the same committed
+            // region as the existing timer-chain root, rather than at a fixed offset.
+            var (entryAddress, _) = MemoryOffsets.GetSongTimerPointer(edition);
+            IntPtr root = FollowPointers(entryAddress, [0]);
+            if (!ReadRegion(root, ref clockRegion, out IntPtr start))
+                return IntPtr.Zero;
+
+            ReadOnlySpan<byte> bytes = clockRegion;
+            IntPtr match = IntPtr.Zero;
+            int cursor = 0;
+            while (cursor < bytes.Length)
+            {
+                int index = bytes.Slice(cursor).IndexOf(ClockSignature);
+                if (index < 0)
+                    break;
+                index += cursor;
+                cursor = index + 1;
+                int offset = index - 24;
+                if (offset < 0 || offset + ClockRecordLength > bytes.Length ||
+                    (offset & 3) != 0 || !DecodeClock(bytes.Slice(offset, ClockRecordLength), out _, out _))
+                    continue;
+                if (match != IntPtr.Zero)
+                    return IntPtr.Zero;
+                match = IntPtr.Add(start, offset);
+            }
+            return match;
+        }
+
+        private bool ReadRegion(IntPtr address, ref byte[] buffer, out IntPtr start)
+        {
+            start = IntPtr.Zero;
+            if (address == IntPtr.Zero ||
+                Win32API.VirtualQueryEx(rsProcessHandle, address, out var region,
+                    (UIntPtr)Marshal.SizeOf<Win32API.MemoryRegion>()) == UIntPtr.Zero ||
+                region.State != 0x1000 || (region.Protect & 0x100) != 0 ||
+                region.RegionSize.ToUInt64() > int.MaxValue)
+                return false;
+
+            int size = (int)region.RegionSize.ToUInt64();
+            if (buffer.Length != size)
+                buffer = new byte[size];
+            start = new IntPtr((long)region.BaseAddress.ToUInt64());
+            return Win32API.ReadProcessMemoryChecked(rsProcessHandle, start, buffer, region.RegionSize,
+                       out UIntPtr read) && read.ToUInt64() == (ulong)buffer.Length;
         }
 
         private void ReadSongTimer(IntPtr timerAddress)

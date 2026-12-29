@@ -235,6 +235,28 @@ namespace RockSnifferLib.Sniffing
                     continue;
                 }
 
+                // The preview song ID is absent when attaching during play. A
+                // validated arrangement GUID can identify its unique cached song.
+                if (string.IsNullOrEmpty(newReadout.songID) && !string.IsNullOrEmpty(newReadout.arrangementID) &&
+                    (IsPotentiallyPlayingGameStage(newReadout.gameStage) || newReadout.playheadLocated))
+                {
+                    if (currentCDLCDetails != null && currentCDLCDetails.IsValid() &&
+                        currentCDLCDetails.arrangements != null &&
+                        currentCDLCDetails.arrangements.Any(a => string.Equals(a.arrangementID,
+                            newReadout.arrangementID, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        newReadout.songID = currentCDLCDetails.songID;
+                    }
+                    else if (newReadout.playheadLocated)
+                    {
+                        SongDetails match;
+                        lock (_cache)
+                            match = _cache.GetByArrangementID(newReadout.arrangementID);
+                        if (match != null && match.IsValid())
+                            newReadout.songID = match.songID;
+                    }
+                }
+
                 if (newReadout.songID != currentMemoryReadout.songID || (currentCDLCDetails == null || !currentCDLCDetails.IsValid()))
                 {
                     // End the previous song's run before switching songs. In Nonstop Play
@@ -246,11 +268,13 @@ namespace RockSnifferLib.Sniffing
                         ResetRunTiming();
                     }
 
-                    var newDetails = _cache.Get(newReadout.songID);
+                    SongDetails newDetails;
+                    lock (_cache)
+                        newDetails = _cache.Get(newReadout.songID);
 
                     if (newDetails != null && newDetails.IsValid())
                     {
-                        currentCDLCDetails = _cache.Get(newReadout.songID);
+                        currentCDLCDetails = newDetails;
                         OnSongChanged?.Invoke(this, new OnSongChangedArgs { songDetails = currentCDLCDetails });
                         currentCDLCDetails.Print();
 
@@ -499,7 +523,10 @@ namespace RockSnifferLib.Sniffing
             }
 
             //Return if file is already cached
-            if (_cache.Contains(psarcFile, hash))
+            bool alreadyCached;
+            lock (_cache)
+                alreadyCached = _cache.Contains(psarcFile, hash);
+            if (alreadyCached)
             {
                 PsarcFileProcessingDone(psarcFile, false);
                 return;
@@ -525,10 +552,12 @@ namespace RockSnifferLib.Sniffing
                 //In case file hash was different
                 //or if this is a newer psarc with the same song ids
                 //Remove all existing entries
-                _cache.Remove(psarcFile, allSongDetails.Keys.ToList());
-
-                //Add this CDLC file to the cache
-                _cache.Add(psarcFile, allSongDetails);
+                // The poller and parallel PSARC workers share this cache, even across Sniffer instances.
+                lock (_cache)
+                {
+                    _cache.Remove(psarcFile, allSongDetails.Keys.ToList());
+                    _cache.Add(psarcFile, allSongDetails);
+                }
             }
 
             PsarcFileProcessingDone(psarcFile, true);

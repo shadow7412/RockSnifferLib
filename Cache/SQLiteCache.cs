@@ -162,7 +162,8 @@ namespace RockSnifferLib.Cache
                     {
                         using (var ms = new MemoryStream())
                         {
-                            sd.albumArt.Save(ms, ImageFormat.Png);
+                            lock (sd.albumArt)
+                                sd.albumArt.Save(ms, ImageFormat.Png);
 
                             cmd.Parameters["@album_art"].Value = ms.ToArray();
                         }
@@ -226,6 +227,23 @@ namespace RockSnifferLib.Cache
         public SongDetails Get(string filepath, string songID)
         {
             return Get(songID);
+        }
+
+        public SongDetails GetByArrangementID(string arrangementID)
+        {
+            string songID;
+            using (var cmd = Connection.CreateCommand())
+            {
+                cmd.CommandText = @"SELECT DISTINCT songid COLLATE NOCASE FROM songs, json_each(songs.arrangements)
+                    WHERE json_extract(json_each.value, '$.arrangementID') = @id COLLATE NOCASE LIMIT 2";
+                cmd.Parameters.AddWithValue("@id", arrangementID);
+
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read()) return null;
+                songID = reader.GetString(0);
+                if (reader.Read()) return null;
+            }
+            return songID == null ? null : Get(songID);
         }
 
         public SongDetails Get(string SongID)
